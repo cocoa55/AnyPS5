@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
+#include <thread>
 
 static int cleanupAt = -1;
 static void APS5_VABI Cleanup(void*) { cleanupAt = 0; }
@@ -208,6 +209,63 @@ static void SignalTo() {
     Require(scePthreadMutexDestroy(&signalled.mutex) == SCE_OK);
 }
 
+struct Bystander {
+    PthreadMutex mutex = nullptr;
+    PthreadCond cond = nullptr;
+    int waiting = 0;
+    bool released[2]{};
+    int wakes[2]{};
+    Pthread threads[2]{};
+};
+
+struct BystanderSlot {
+    Bystander* shared;
+    int index;
+};
+
+static void* APS5_VABI BystanderWaiter(void* arg) {
+    const auto& slot = *static_cast<BystanderSlot*>(arg);
+    auto& bystander = *slot.shared;
+    Require(scePthreadMutexLock(&bystander.mutex) == SCE_OK);
+    ++bystander.waiting;
+    while (!bystander.released[slot.index]) {
+        Require(scePthreadCondWait(&bystander.cond, &bystander.mutex) == SCE_OK);
+        ++bystander.wakes[slot.index];
+    }
+    Require(scePthreadMutexUnlock(&bystander.mutex) == SCE_OK);
+    return nullptr;
+}
+
+static void SignalToLeavesOtherWaitersAsleep() {
+    Bystander bystander;
+    Require(scePthreadMutexInit(&bystander.mutex, nullptr, nullptr) == SCE_OK);
+    Require(scePthreadCondInit(&bystander.cond, nullptr, nullptr) == SCE_OK);
+    BystanderSlot slots[2]{{&bystander, 0}, {&bystander, 1}};
+    for (int index = 0; index < 2; ++index)
+        Require(scePthreadCreate(&bystander.threads[index], nullptr, BystanderWaiter, &slots[index], nullptr) == SCE_OK);
+    for (;;) {
+        Require(scePthreadMutexLock(&bystander.mutex) == SCE_OK);
+        if (bystander.waiting == 2) break;
+        Require(scePthreadMutexUnlock(&bystander.mutex) == SCE_OK);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    bystander.released[1] = true;
+    Require(scePthreadCondSignalto(&bystander.cond, bystander.threads[1]) == SCE_OK);
+    Require(scePthreadMutexUnlock(&bystander.mutex) == SCE_OK);
+    Require(scePthreadJoin(bystander.threads[1], nullptr) == SCE_OK);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    Require(scePthreadMutexLock(&bystander.mutex) == SCE_OK);
+    Require(bystander.wakes[1] == 1);
+    Require(bystander.wakes[0] == 0);
+    bystander.released[0] = true;
+    Require(scePthreadCondSignalto(&bystander.cond, bystander.threads[0]) == SCE_OK);
+    Require(scePthreadMutexUnlock(&bystander.mutex) == SCE_OK);
+    Require(scePthreadJoin(bystander.threads[0], nullptr) == SCE_OK);
+    Require(bystander.wakes[0] == 1);
+    Require(scePthreadCondDestroy(&bystander.cond) == SCE_OK);
+    Require(scePthreadMutexDestroy(&bystander.mutex) == SCE_OK);
+}
+
 static void SignalToEveryRound(bool recursive) {
     for (int round = 0; round < 200; ++round) {
         Signalled signalled;
@@ -242,6 +300,7 @@ int main() {
     SignalTo();
     SignalToEveryRound(false);
     SignalToEveryRound(true);
+    SignalToLeavesOtherWaitersAsleep();
 
     Context context;
     PthreadCond cond = nullptr;

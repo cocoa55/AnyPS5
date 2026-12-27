@@ -261,6 +261,7 @@ struct Waiter {
     Waiter* nested = nullptr;
     const void* key = nullptr;
     Condition* condition = nullptr;
+    std::thread::id owner;
     HANDLE wake = nullptr;
     std::uint64_t shortSleepRunStartNanos = 0;
     std::uint64_t shortSleepEndNanos = 0;
@@ -409,6 +410,7 @@ Waiter* Condition::enqueue() {
     Waiter* waiter = AcquireWaiter();
     std::lock_guard lock(queueLock);
     waiter->condition = this;
+    waiter->owner = std::this_thread::get_id();
     waiter->broadcast = false;
     waiter->queued = true;
     waiter->next = nullptr;
@@ -472,6 +474,23 @@ void Condition::NotifyAll() {
         unlink(waiter);
         SetEvent(waiter->event);
     }
+}
+
+bool Condition::NotifyThread(std::thread::id thread) {
+    if (Coarse()) {
+        if (coarseWaiters.load(std::memory_order_seq_cst) == 0) return false;
+        coarse->notify_all();
+        return true;
+    }
+    std::lock_guard lock(queueLock);
+    for (Waiter* waiter = head; waiter; waiter = waiter->next) {
+        if (waiter->owner != thread) continue;
+        waiter->broadcast = true;
+        unlink(waiter);
+        SetEvent(waiter->event);
+        return true;
+    }
+    return false;
 }
 
 void Condition::abandon(Waiter* waiter) {
@@ -634,6 +653,7 @@ struct Waiter {
     Waiter* next = nullptr;
     Waiter* nested = nullptr;
     Condition* condition = nullptr;
+    std::thread::id owner;
     std::atomic<bool> queued{false};
     bool broadcast = false;
     bool signaled = false;
@@ -740,6 +760,7 @@ Waiter* Condition::enqueue() {
     Waiter* waiter = AcquireWaiter();
     std::lock_guard lock(queueLock);
     waiter->condition = this;
+    waiter->owner = std::this_thread::get_id();
     waiter->broadcast = false;
     waiter->signaled = false;
     waiter->queued.store(true, std::memory_order_relaxed);
@@ -825,6 +846,26 @@ void Condition::NotifyAll() {
         }
     }
     DeliverDeferred();
+}
+
+bool Condition::NotifyThread(std::thread::id thread) {
+    bool woken = false;
+    {
+        DeliveryDeferral deferral;
+        std::lock_guard lock(queueLock);
+        for (Waiter* waiter = head; waiter; waiter = waiter->next) {
+            if (waiter->owner != thread) continue;
+            waiter->broadcast = true;
+            waiter->signaled = true;
+            unlink(waiter);
+            PostWaiter(waiter);
+            waiter->queued.store(false, std::memory_order_release);
+            woken = true;
+            break;
+        }
+    }
+    DeliverDeferred();
+    return woken;
 }
 
 void Condition::abandon(Waiter* waiter) {

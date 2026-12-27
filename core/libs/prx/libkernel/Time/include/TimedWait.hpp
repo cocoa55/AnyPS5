@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <mutex>
 #include <optional>
+#include <thread>
 
 #ifdef __APPLE__
 #include <dispatch/dispatch.h>
@@ -136,6 +137,7 @@ public:
 
     void NotifyOne();
     void NotifyAll();
+    bool NotifyThread(std::thread::id thread);
 
     template <class TLock>
     void Wait(TLock& lock) {

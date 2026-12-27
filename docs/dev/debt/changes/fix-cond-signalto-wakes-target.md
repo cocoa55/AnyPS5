@@ -1,0 +1,5 @@
+# libkernel
+
+## change [pthread_cond_signalto_np, scePthreadCondSignalto]
+
+- [pthread_cond_signalto_np, scePthreadCondSignalto](../../../core/libs/prx/libkernel/Pthread/src/Cond.cpp) (libkernel) wake only the target, as a payload process on PS5 firmware 13.60 did, where the other waiter of two timed out. Under `APS5_COARSE_TIMED_WAITS` on Windows the condition variable has no per-waiter wait, so every waiter still wakes and the others see a spurious wakeup. As on that console, a handle that is not a thread (`0x12345` there) returns `ESRCH`; a finished, unjoined thread (untried there) gets `ESRCH` here too, as with `pthread_getprio`. Otherwise they follow that console: a null thread returns `EINVAL` and a thread that is not waiting on the condition variable `EPERM`, which a registry of each condition variable's waiting threads answers. A thread joins it before it releases the mutex, so a caller holding that mutex wakes it; a caller that does not can find it registered before it blocks and lose the wakeup, as `scePthreadCondSignal` can

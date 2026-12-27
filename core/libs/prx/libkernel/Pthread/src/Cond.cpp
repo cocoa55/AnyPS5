@@ -69,27 +69,32 @@ std::mutex& WaiterMutex() {
     return mutex;
 }
 
-std::multimap<const TimedWait::Condition*, Pthread>& Waiters() {
-    static std::multimap<const TimedWait::Condition*, Pthread> waiters;
+struct CondWaiter {
+    Pthread thread;
+    std::thread::id host;
+};
+
+std::multimap<const TimedWait::Condition*, CondWaiter>& Waiters() {
+    static std::multimap<const TimedWait::Condition*, CondWaiter> waiters;
     return waiters;
 }
 
-std::multimap<const TimedWait::Condition*, Pthread>::iterator AddWaiter(const TimedWait::Condition* condition) {
+std::multimap<const TimedWait::Condition*, CondWaiter>::iterator AddWaiter(const TimedWait::Condition* condition) {
     std::lock_guard lock(WaiterMutex());
-    return Waiters().emplace(condition, scePthreadSelf());
+    return Waiters().emplace(condition, CondWaiter{scePthreadSelf(), std::this_thread::get_id()});
 }
 
-void RemoveWaiter(std::multimap<const TimedWait::Condition*, Pthread>::iterator waiter) {
+void RemoveWaiter(std::multimap<const TimedWait::Condition*, CondWaiter>::iterator waiter) {
     std::lock_guard lock(WaiterMutex());
     Waiters().erase(waiter);
 }
 
-bool IsWaiting(const TimedWait::Condition* condition, Pthread thread) {
+std::optional<std::thread::id> WaitingHostThread(const TimedWait::Condition* condition, Pthread thread) {
     std::lock_guard lock(WaiterMutex());
     const auto [first, last] = Waiters().equal_range(condition);
     for (auto waiter = first; waiter != last; ++waiter)
-        if (waiter->second == thread) return true;
-    return false;
+        if (waiter->second.thread == thread) return waiter->second.host;
+    return std::nullopt;
 }
 
 int mutexOwnership(PthreadMutex* mutex, PthreadMutex* owned) {
@@ -308,9 +313,10 @@ int APS5_VABI scePthreadCondSignalto(PthreadCond* cond, Pthread thread) {
         return SCE_KERNEL_ERROR_EINVAL;
     if (!GuestThreadIsLive(thread))
         return SCE_KERNEL_ERROR_ESRCH;
-    if (!IsWaiting(resolved.get(), thread))
+    const auto host = WaitingHostThread(resolved.get(), thread);
+    if (!host)
         return SCE_KERNEL_ERROR_EPERM;
-    resolved->NotifyAll();
+    resolved->NotifyThread(*host);
     return 0;
 }
 
