@@ -44,6 +44,8 @@ build-fuzz/tests/relinker_conversion_fuzzer build-fuzz/fuzz-corpus -fork=2 -max_
 
 `relinker_fuzz_seeds.py` writes the executables built by the relinker's Python tests as seeds, one per target system. With `BUILD_TESTING=ON`, CTest runs 20000 inputs from an empty corpus as `relinker_conversion_fuzzer`. Findings are written to the working directory as `crash-*`, `timeout-*` or `oom-*`; reproduce one with `build-fuzz/tests/relinker_conversion_fuzzer <file>`.
 
+`xml_dom_fuzzer` parses its input with the libSceXml DOM parser and walks the resulting document with the DOM reader, the path a title's XML takes through `sce::Xml::Dom::DocumentBuilder`. The first input byte selects the options: bit 0 `resolveEntity`, bit 1 `skipWhiteSpace`, bit 2 `skipText`, and bit 3 set parses the rest as a chunk that is not the last; the remaining bytes are the document. A `std::exception` is a rejected input, which covers the reader's throws on documents whose console behaviour is not measured; a sanitizer report, an abort or a timeout is a finding. With `BUILD_TESTING=ON`, CTest runs 20000 inputs from an empty corpus as `xml_dom_fuzzer`.
+
 `tools/relinker_seed_manifest.py <corpus>` describes each file of a flat fuzz corpus as one JSON object: its name, its size, the SHA-256 of its content and its first byte, which selects the target system.
 The JSON has a `seeds` array in filename order. An empty seed has a null `selector`. The corpus must be a flat directory
 of regular files. Subdirectories and symbolic links are rejected.
